@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta
+      name="dayfolio:modules"
+      content="地圖找房|Property map|地図検索|房地產,買租篩選|Sale and rental filters|売買・賃貸検索|租屋,物件比較|Property comparison|物件比較,房源收藏|Saved homes|お気に入り物件|收藏清單,模擬看房預約|Demo viewing booking|内見予約デモ|預約看房,時段檢查,預約管理"
+    />
+    <title>Nook · 台北找房</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="data.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header></header>
+    <div id="filters" role="search"></div>
+    <div id="warning" role="alert" hidden></div>
+    <main>
+      <section id="list" aria-labelledby="title" tabindex="-1">
+        <div id="heading"></div>
+        <div id="cards"></div>
+        <footer></footer>
+      </section>
+      <section id="map">
+        <div id="viewport" tabindex="0"><div id="canvas"></div></div>
+        <div id="tools"></div>
+      </section>
+    </main>
+    <dialog aria-labelledby="dialogTitle"></dialog>
+    <div id="notice" role="status"></div>
+    <noscript>請啟用 JavaScript · Enable JavaScript · JavaScript を有効にしてください</noscript>
+  </body>
+</html>
