@@ -30,10 +30,15 @@ const translate = (s) => s.split('|')[lang]
 const t = (k) => translate(words[k])
 const key = 'nook.20261231.'
 const home = (id) => homes.find((h) => h.id === Number(id))
-const num = (n) => n.toLocaleString('en-US')
+// Sale prices in units of 10,000 still need to distinguish individual NT dollars.
+const num = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 }).format
 const name = (h) => translate(h.name)
 const district = (h) => translate(districts[h.d])
 const station = (h) => translate(stations[h.spot])
+const addresses = (h) => {
+  const areas = districts[h.d].split('|')
+  return stations[h.spot].split('|').map((s, i) => areas[i] + ' · ' + s + ['站', '', '駅'][i])
+}
 const money = (p, sale) => (sale && lang !== 1 ? num(p / 10000) + t('ten') : num(p))
 const price = (h) =>
   `<strong>NT$ ${money(h.price, h.sale)}</strong>${h.sale ? '' : `<small>${t('mo')}</small>`}`
@@ -51,6 +56,7 @@ const ib = (k, id = '', label = k) =>
 const clean = () => ({ q: '', d: '', min: 0, max: 0, beds: 0, walk: 0, size: 0, tags: [] })
 let lang = 0,
   state = { saved: [], compare: [], visits: [] },
+  visibleVisitCount = 0,
   sale = false,
   saved = false,
   f = clean(),
@@ -156,11 +162,12 @@ function toggle(k, h) {
   )
 }
 function header() {
+  visibleVisitCount = active().length
   const nav = (k, i, selected, n) =>
     button(k, (i ? icon(i) : '') + t(k) + (n ? `<b>${n}</b>` : ''), selected ? 'active' : '')
   $('header').innerHTML =
     `<a class="skip" href="#list">${t('skip')}</a><button class="brand" data-act="explore" data-id="home"><img src="mark.svg" alt="">Nook</button><span class="demo">${t('sample')}</span>
- <nav>${nav('explore', '', !saved)}${nav('saved', 'heart', saved, state.saved.length)}${nav('visits', 'calendar', false, active().length)}</nav>
+ <nav>${nav('explore', '', !saved)}${nav('saved', 'heart', saved, state.saved.length)}${nav('visits', 'calendar', false, visibleVisitCount)}</nav>
  <div class="actions">${button('compare', icon('compare') + t('compare') + `<b>${state.compare.length}</b>`, 'outline')}
  <label class="language">${icon('globe')}${['繁中', 'EN', '日本語'][lang]}${icon('down')}<select id="language" aria-label="${t('lang')}">${options(
    [
@@ -170,6 +177,12 @@ function header() {
    ],
    lang,
  )}</select></label></div>`
+}
+function priceLabel() {
+  if (!f.max && !f.min) return t('price')
+  const from = f.min ? money(f.min, sale) : '0'
+  const to = f.max ? money(f.max, sale) : '∞'
+  return `<span class="range">${from}–${to}</span><span class="compact">${t('price')} ✓</span>`
 }
 function filterBar() {
   const drop = (k, v, opts, label) =>
@@ -185,7 +198,7 @@ function filterBar() {
    districts.map((d, i) => [String(i + 1), translate(d)]),
    'district',
  )}
- ${button('price', (f.max || f.min ? (matchMedia('(max-width:600px)').matches ? t('price') + ' ✓' : `${f.min ? money(f.min, sale) : '0'}–${f.max ? money(f.max, sale) : '∞'}`) : t('price')) + icon('down'), 'drop cost ' + (f.max || f.min ? 'chosen' : ''))}
+ ${button('price', priceLabel() + icon('down'), 'drop cost ' + (f.max || f.min ? 'chosen' : ''))}
  ${drop(
    'beds',
    f.beds,
@@ -200,10 +213,12 @@ const norm = (s) =>
   s
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[\s’'・]/g, '')
+    .replace(/[\s’'・·]/g, '')
     .replaceAll('臺', '台')
+const searchText = new Map(homes.map((h) => [h.id, norm([h.name, ...addresses(h)].join('|'))]))
 function results() {
   if (saved) return state.saved.map(home)
+  const query = norm(f.q)
   const matches = homes.filter(
     (h) =>
       h.sale === sale &&
@@ -214,7 +229,7 @@ function results() {
       (!f.walk || h.walk <= f.walk) &&
       h.size >= f.size &&
       f.tags.every((k) => h.tags.includes(k)) &&
-      norm([h.name, districts[h.d], stations[h.spot]].join('|')).includes(norm(f.q)),
+      searchText.get(h.id).includes(query),
   )
   const by = {
     low: (a, b) => a.price - b.price,
@@ -256,11 +271,11 @@ function card(h) {
   return `<article data-home="${h.id}"><div class="photo">${photo(h)}<span class="badge">${icon('train')}${h.walk} ${t('min')}</span>${heart(h)}</div>
  <div class="desc"><div class="row"><div class="price">${price(h)}</div>${compare(h)}</div>
  <h2><a href="#home/${h.id}">${name(h)}</a></h2>
- <div class="address">${icon('pin')}${district(h)} · ${station(h)}${lang === 0 ? '站' : lang === 2 ? '駅' : ''}</div>
+ <div class="address">${icon('pin')}${addresses(h)[lang]}</div>
  ${stats(h)}</div></article>`
 }
-const blank = (a, b, i) =>
-  `<div class="empty">${icon(i)}<h3>${t(a)}</h3><p>${t(b)}</p>${button(a === 'empty' ? 'reset' : 'explore', t(a === 'empty' ? 'clear' : 'explore'), 'primary')}</div>`
+const blank = (a, b, i, heading = 'h2') =>
+  `<div class="empty">${icon(i)}<${heading}>${t(a)}</${heading}><p>${t(b)}</p>${button(a === 'empty' ? 'reset' : 'explore', t(a === 'empty' ? 'clear' : 'explore'), 'primary')}</div>`
 function listings() {
   const list = results()
   $('#heading').innerHTML =
@@ -406,7 +421,7 @@ function details(h) {
 }
 function comparison() {
   const rows = state.compare.map(home)
-  if (!rows.length) return blank('noCompare', 'pick', 'compare')
+  if (!rows.length) return blank('noCompare', 'pick', 'compare', 'h3')
   const fields = {
     price: (h) => price(h),
     district,
@@ -430,7 +445,7 @@ function comparison() {
 }
 function bookings() {
   const rows = active()
-  if (!rows.length) return blank('noVisits', 'info', 'calendar')
+  if (!rows.length) return blank('noVisits', 'info', 'calendar', 'h3')
   return `<p>${t('tz')}</p>${rows
     .map(
       (
@@ -696,21 +711,22 @@ window.addEventListener('storage', (e) => {
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) sync()
 })
-let last = today(),
-  visibleVisits = ''
+let last = today()
 function tick() {
-  const now = active()
-    .map((v) => v.token)
-    .join()
-  if (last !== today() || now !== visibleVisits) {
-    const newDay = last !== today()
-    last = today()
-    visibleVisits = now
-    if (newDay && $('#bookForm')) {
-      show(modal, item)
-      fail('invalid')
-    }
-    if (state.visits.some((v) => !upcoming(v))) sync()
+  const day = today()
+  const newDay = last !== day
+  last = day
+  // Only time has changed. Compare with the last render, even before the first tick.
+  if (active().length !== visibleVisitCount) {
+    render()
+    if (modal === 'visits' || modal === 'details') show(modal, item)
+  }
+  if ((modal === 'move' || modal === 'cancel') && !upcoming(original)) {
+    show('visits')
+    fail('changed')
+  } else if (newDay && $('#bookForm')) {
+    show(modal, item)
+    fail('invalid')
   }
 }
 document.addEventListener('visibilitychange', () => {

@@ -7,6 +7,10 @@ const out = process.env.SCREENSHOTS
 const errors = []
 const a = (k) => '[data-act="' + k + '"]'
 async function check(page, label) {
+  assert.ok(
+    (await page.evaluate(() => document.documentElement.scrollWidth)) <= page.viewportSize().width,
+    label,
+  )
   const issues = await page.evaluate(() => {
     const bad = []
     for (const el of document.querySelectorAll(
@@ -160,6 +164,225 @@ async function run(browser, width, lang) {
     await ctx.close()
   }
 }
+async function filters(browser) {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  trace(p)
+  const expectHomes = async (ids) => {
+    assert.deepEqual(await p.locator('article').evaluateAll((els) => els.map((e) => +e.dataset.home)), ids)
+    assert.deepEqual(await p.locator('.pin').evaluateAll((els) => els.map((e) => +e.dataset.id)), ids)
+  }
+  const range = async (min, max, ids, label) => {
+    await p.click('.cost')
+    await p.fill('[name=min]', min)
+    await p.fill('[name=max]', max)
+    await p.click('#priceForm button')
+    await expectHomes(ids)
+    assert.equal(await p.innerText('.cost'), label)
+  }
+  try {
+    await p.goto(url)
+    for (const lang of ['0', '1', '2']) {
+      await p.selectOption('#language', lang)
+      await p.click(a('rent'))
+      for (const [query, id] of [
+        ['忠孝復興站', 1],
+        ['忠孝復興', 1],
+        ['大安區 · 忠孝復興站', 1],
+        ['Zhongxiao Fuxing', 1],
+        ['市政府站', 2],
+        ['双連駅', 3],
+        ['臺大醫院站', 9],
+      ]) {
+        await p.fill('#query', query)
+        await expectHomes([id])
+      }
+      await p.fill('#query', '')
+      await p.click(a('buy'))
+      await p.fill('#query', '双連駅')
+      await expectHomes([13])
+      await p.fill('#query', '')
+      const unit = ['萬', '', '万'][lang]
+      const exact = unit ? '1,580.0001' + unit + '–1,580.0004' + unit : '15,800,001–15,800,004'
+      await range('15800001', '15800004', [], exact)
+      await check(p, 'range-' + lang)
+      if (lang === '0') await audit(p)
+      await p.setViewportSize({ width: 320, height: 568 })
+      assert.equal(await p.innerText('.cost'), ['價格 ✓', 'Price ✓', '価格 ✓'][lang])
+      await check(p, 'compact-range-' + lang)
+      await p.setViewportSize({ width: 1440, height: 900 })
+      assert.equal(await p.innerText('.cost'), exact)
+      await p.click('.mapClear')
+      assert.equal(await p.locator('article').count(), 8)
+      await range('', '15799999', [], unit ? '0–1,579.9999' + unit : '0–15,799,999')
+      await range('', '15800000', [18], unit ? '0–1,580' + unit : '0–15,800,000')
+      await range(
+        '999999998',
+        '999999999',
+        [],
+        unit ? '99,999.9998' + unit + '–99,999.9999' + unit : '999,999,998–999,999,999',
+      )
+      await check(p, 'max-range-' + lang)
+    }
+    console.log('Station labels, map matches, exact price ranges, mobile summary and reset OK')
+  } finally {
+    await p.close()
+  }
+}
+async function compactMap(browser) {
+  const p = await browser.newPage({
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    isMobile: true,
+    reducedMotion: 'reduce',
+  })
+  trace(p)
+  try {
+    await p.goto(url)
+    await p.tap('.switch')
+    for (const lang of ['0', '1', '2']) {
+      await p.selectOption('#language', lang)
+      for (const mode of ['rent', 'buy']) {
+        await p.tap(a(mode))
+        await check(p, 'small-map-' + lang + '-' + mode)
+        const pins = await p.locator('.pin').evaluateAll((els) =>
+          els.map((el) => {
+            const r = el.getBoundingClientRect()
+            const x = r.left + r.width / 2
+            const y = r.top + r.height / 2
+            return { id: el.dataset.id, x, y, clear: document.elementFromPoint(x, y) === el }
+          }),
+        )
+        assert.equal(pins.length, mode === 'rent' ? 10 : 8)
+        for (const { id, x, y, clear } of pins) {
+          assert.ok(clear, 'Covered pin ' + id)
+          await p.touchscreen.tap(x, y)
+          await p.waitForSelector('dialog.details')
+          assert.equal(new URL(p.url()).hash, '#home/' + id)
+          assert.equal(await p.getAttribute('dialog [data-act=book]', 'data-id'), id)
+          await p.tap('dialog [data-act=close]')
+        }
+      }
+    }
+    await p.tap(a('plus'))
+    const view = p.locator('#viewport')
+    const before = await view.evaluate((el) => [el.scrollLeft, el.scrollTop])
+    assert.ok(before.every((n) => n > 0))
+    const box = await view.boundingBox()
+    await p.mouse.move(box.x + 145, box.y + 115)
+    await p.mouse.down()
+    await p.mouse.move(box.x + 95, box.y + 85, { steps: 5 })
+    await p.mouse.up()
+    const after = await view.evaluate((el) => [el.scrollLeft, el.scrollTop])
+    assert.ok(after.every((n, i) => n > before[i]))
+    await p.tap(a('center'))
+    assert.deepEqual(await view.evaluate((el) => [el.scrollLeft, el.scrollTop]), [0, 0])
+    await p.tap(a('backList'))
+    assert.ok(await p.isVisible('#list'))
+    console.log('320×568 all 54 map taps, zoom, drag and recenter OK')
+  } finally {
+    await p.close()
+  }
+}
+async function expiry(browser) {
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    timezoneId: 'America/Los_Angeles',
+    isMobile: true,
+    hasTouch: true,
+  })
+  await ctx.clock.install({ time: new Date('2027-01-01T23:58:00+08:00') })
+  await ctx.clock.pauseAt(new Date('2027-01-01T23:59:20+08:00'))
+  const open = async () => {
+    const page = await ctx.newPage()
+    trace(page)
+    await page.goto(url + '#home/1')
+    return page
+  }
+  const p = await open()
+  const detail = await open()
+  const stored = () => p.evaluate(() => JSON.parse(localStorage.getItem('nook.20261231.data')))
+  const badge = 'nav [data-act=visits] b'
+  const book = async () => {
+    await p.click(a('book'))
+    await p.check('[value="10:00"]')
+    await p.click('#bookForm button')
+    await p.waitForSelector('.booking')
+    await detail.waitForSelector('dialog.details [data-act=visits]')
+    assert.equal(await detail.innerText(badge), '1')
+  }
+  const expired = async () => {
+    for (const page of [p, detail]) assert.equal(await page.locator(badge).count(), 0)
+    assert.ok(await p.isVisible('dialog.visits .empty'))
+    assert.equal(await p.locator('.booking, [data-act=move], [data-act=cancel]').count(), 0)
+    assert.ok(await detail.isVisible('dialog.details [data-act=book]'))
+    assert.equal(await detail.locator('dialog [data-act=visits]').count(), 0)
+  }
+  try {
+    await book()
+    const initial = await stored()
+    assert.equal(initial.visits[0].date, '2027-01-02')
+    await p.keyboard.press('Escape')
+    await p.goto(url + '#home/2')
+    await p.click(a('book'))
+    assert.ok(await p.isDisabled('[value="10:00"]'))
+    await p.check('[value="13:00"]')
+    await ctx.clock.fastForward(50000)
+    const days = await p.locator('#bookForm option').evaluateAll((opts) => opts.map((o) => o.value))
+    assert.deepEqual([days.length, days[0], days.at(-1)], [14, '2027-01-03', '2027-01-16'])
+    assert.equal(await p.locator('[name=time]:checked').count(), 0)
+    assert.ok(await p.isVisible('.feedback:not(:empty)'))
+    await p.keyboard.press('Escape')
+
+    // Reload both surfaces five seconds before the only visit starts.
+    await ctx.clock.fastForward(10 * 3600000 - 15000)
+    assert.equal(await p.evaluate(() => Date.now()), Date.parse('2027-01-02T09:59:55+08:00'))
+    await Promise.all([p.reload(), detail.reload()])
+    await p.click('nav [data-act=visits]')
+    assert.equal(await p.innerText(badge), '1')
+    assert.match(await p.innerText('.booking'), /10:00/)
+    assert.match(await detail.innerText('dialog [data-act=visits]'), /10:00/)
+    await ctx.clock.fastForward(15000)
+    await expired()
+    await ctx.clock.fastForward(93000)
+    await expired()
+    assert.deepEqual(await stored(), initial)
+    await p.keyboard.press('Escape')
+
+    // A failed write must leave the expired record intact. Only a successful save prunes it.
+    await p.evaluate(() => {
+      const write = Storage.prototype.setItem
+      Storage.prototype.setItem = () => {
+        Storage.prototype.setItem = write
+        throw new DOMException('quota', 'QuotaExceededError')
+      }
+    })
+    await p.locator('article .heart').first().click()
+    await p.waitForSelector('#warning')
+    assert.deepEqual(await stored(), initial)
+    await p.locator('article .heart').first().click()
+    await p.waitForSelector('.liked')
+    assert.deepEqual((await stored()).visits, [])
+
+    // A storage event renders a new visit in the other tab between timer callbacks.
+    await p.goto(url + '#home/1')
+    await book()
+    await p.click(a('cancel'))
+    const edit = await open()
+    await edit.click('dialog [data-act=visits]')
+    await edit.click(a('move'))
+    await ctx.clock.fastForward(86400000)
+    await expired()
+    for (const page of [p, edit]) {
+      assert.ok(await page.isVisible('dialog.visits .empty'))
+      assert.ok(await page.isVisible('.feedback:not(:empty)'))
+      assert.equal(await page.locator('#bookForm, [data-act=confirmCancel]').count(), 0)
+    }
+    assert.equal((await stored()).visits.length, 1)
+    console.log('Taipei midnight, first timer, cross-tab expiry, stale actions and deferred cleanup OK')
+  } finally {
+    await ctx.close()
+  }
+}
 async function edge(browser) {
   const ctx = await browser.newContext()
   const [p, q] = await Promise.all([ctx.newPage(), ctx.newPage()])
@@ -212,6 +435,9 @@ async function edge(browser) {
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome' })
   try {
+    await expiry(browser)
+    await filters(browser)
+    await compactMap(browser)
     const jobs = [320, 390, 768, 1024, 1440].flatMap((w) => [0, 1, 2].map((l) => [w, l]))
     while (jobs.length) {
       const batch = await Promise.allSettled(jobs.splice(0, 3).map(([w, l]) => run(browser, w, l)))
